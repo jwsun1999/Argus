@@ -1107,6 +1107,7 @@ impl Desktop {
         let mut elements = vec![];
         elements.extend(self.menu_overlay(window, cx));
         elements.extend(self.select_overlay(window, cx));
+        elements.extend(super::mem_reduct_ui::render_popover_overlay(self, window, cx));
         elements.extend(self.toast_layer(window, cx));
         elements
     }

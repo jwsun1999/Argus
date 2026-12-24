@@ -81,6 +81,7 @@ pub fn init(app: &Host, window: &NativeWindow) {
     if let Some(e) = hotkey.error() {
         log::warn!("hotkey not registered: {}", e.summary());
     }
+    crate::mem_reduct_bridge::init_hotkey(app, hwnd);
 }
 
 unsafe extern "system" fn hotkey_proc(
@@ -96,6 +97,9 @@ unsafe extern "system" fn hotkey_proc(
         && (wparam.0 as isize) > 0
         && let Some(app) = APP.get()
     {
+        if crate::mem_reduct_bridge::handle_hotkey(wparam.0, app) {
+            return LRESULT(0);
+        }
         crate::shell::toggle_main(app);
         return LRESULT(0);
     }

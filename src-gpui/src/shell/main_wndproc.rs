@@ -120,6 +120,8 @@ fn tray_menu(app: &Host, hwnd: HWND) {
             let text = wide(&tr!("tray.update", version = version));
             let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(text.as_ptr()));
         }
+        let clean = wide("立即清理内存");
+        let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(clean.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 3, PCWSTR(quit.as_ptr()));
         let mut point = POINT::default();
@@ -145,6 +147,7 @@ fn tray_menu(app: &Host, hwnd: HWND) {
                 app.emit(HostEvent::ShowUpdate);
             }
             3 => app.exit(0),
+            4 => app.emit(HostEvent::MemReduct(crate::mem_reduct_bridge::HostSignal::Trigger(crate::mem_reduct_bridge::TriggerSource::Tray))),
             _ => {}
         }
     }

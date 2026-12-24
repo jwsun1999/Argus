@@ -317,6 +317,7 @@ dependencies = [
  "anyhow",
  "argus-app",
  "argus-core",
+ "argus-mem-reduct",
  "argus-plugin",
  "argus-service",
  "argus-update-signature",

@@ -214,6 +214,7 @@ enum Ask {
     Pause,
     Settings,
     Quit,
+    CleanMemory,
     Device(String),
     Reveal(Value, Value),
     /// A control of the taskbar monitor's panel.
@@ -831,8 +832,8 @@ impl Flyout {
         }
         let host = self.host.clone();
         // A program's folder opens in Explorer, leaving the window as it is.
-        let shows = !matches!(ask, Ask::Pause | Ask::Quit | Ask::Locate(_));
-        let closes = !matches!(ask, Ask::Pause | Ask::Quit);
+        let shows = !matches!(ask, Ask::Pause | Ask::Quit | Ask::Locate(_) | Ask::CleanMemory);
+        let closes = !matches!(ask, Ask::Pause | Ask::Quit | Ask::CleanMemory);
         if ask.opens_page() {
             crate::shell::show_main_at_page(&host);
         } else if shows {
@@ -842,6 +843,7 @@ impl Flyout {
             Ask::Quit => host.exit(0),
             Ask::Update => host.emit(crate::native_runtime::HostEvent::ShowUpdate),
             Ask::Pause => self.readings.paused = !self.readings.paused,
+            Ask::CleanMemory => host.emit(crate::native_runtime::HostEvent::MemReduct(crate::mem_reduct_bridge::HostSignal::Trigger(crate::mem_reduct_bridge::TriggerSource::Tray))),
             _ => {}
         }
         let desktop = self.desktop.clone();
@@ -867,7 +869,7 @@ impl Flyout {
                         cx,
                     ),
                     Ask::End(key, name) => desktop.end_application(&key, name, window, cx),
-                    Ask::Open | Ask::Update | Ask::Quit | Ask::Taskbar(_) => {}
+                    Ask::Open | Ask::Update | Ask::Quit | Ask::Taskbar(_) | Ask::CleanMemory => {}
                 });
             });
         });
@@ -1408,6 +1410,7 @@ impl Flyout {
                     .bg(p.layer)
                     .child(open)
                     .child(div().flex_1())
+                    .child(self.icon_button("tray-mem-reduct", "SparkleIcon", String::from("立即清理内存"), Ask::CleanMemory, p, cx))
                     .child(self.icon_button(
                         "tray-pause",
                         pause_glyph,

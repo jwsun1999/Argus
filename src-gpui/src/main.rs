@@ -4,6 +4,9 @@
 static ALLOCATOR: argus_native::CountingAllocator = argus_native::CountingAllocator::new();
 
 fn main() -> anyhow::Result<()> {
+    if let Some(code) = argus_native::mem_reduct_bridge::run_exec_mode() {
+        std::process::exit(code);
+    }
     ALLOCATOR.register();
     argus_native::run()
 }
