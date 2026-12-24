@@ -73,7 +73,7 @@ impl Desktop {
                 "common.resource.memory"
             }),
             Some(model),
-            Some(self.hardware_tabs("memoryPage", page, cx)),
+            Some(super::super::super::mem_reduct_ui::render_toolbar_control(self, self.hardware_tabs("memoryPage", page, cx), window, cx)),
         );
         if page == DevicePage::Details {
             return vec![head, self.memory_details(memory, window, cx)];

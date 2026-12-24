@@ -29,6 +29,10 @@ mod list_copy;
 mod lists;
 mod menu_presence;
 mod menus;
+#[path = "mem_reduct_bridge.rs"]
+pub mod mem_reduct_bridge;
+#[path = "mem_reduct_ui.rs"]
+pub(in crate::frontend) mod mem_reduct_ui;
 mod mirror;
 mod model;
 mod monitor_editor;
