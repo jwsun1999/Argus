@@ -1,0 +1,316 @@
+# Syncs Ray-lea/Argus releases, rebases feat/mem-reduct and custom/my-release,
+# builds the Windows x64 installer, dual-signs (Ed25519 + ML-DSA-65), verifies
+# signatures against the embedded public keys, and publishes to this fork.
+name: Sync and Release
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Upstream Ray-lea/Argus release tag (leave empty for latest)"
+        required: false
+        type: string
+      force_build:
+        description: "Force build and release even if fork already has this tag"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-and-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: Ray-lea/Argus
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-upstream:
+    name: Check upstream release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      upstream_tag: ${{ steps.compare.outputs.upstream_tag }}
+      version: ${{ steps.compare.outputs.version }}
+      should_build: ${{ steps.compare.outputs.should_build }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.target_tag }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            upstream_tag="$INPUT_TAG"
+          else
+            upstream_tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')"
+          fi
+          if [[ -z "$upstream_tag" || "$upstream_tag" == "null" ]]; then
+            echo "::error::Could not determine latest upstream release tag for ${UPSTREAM_REPO}"
+            exit 1
+          fi
+          version="${upstream_tag#v}"
+          fork_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+          if [[ "$fork_tag" == "null" ]]; then
+            fork_tag=""
+          fi
+          should_build="false"
+          if [[ "$FORCE_BUILD" == "true" || "$upstream_tag" != "$fork_tag" ]]; then
+            should_build="true"
+          fi
+          echo "Upstream tag: $upstream_tag (version: $version)"
+          echo "Fork latest tag: ${fork_tag:-<none>}"
+          echo "Should build: $should_build"
+          {
+            echo "upstream_tag=$upstream_tag"
+            echo "version=$version"
+            echo "should_build=$should_build"
+          } >> "$GITHUB_OUTPUT"
+
+  sync-rebase:
+    name: Sync and rebase branches
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release_sha: ${{ steps.rebase.outputs.release_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || github.token }}
+
+      - id: rebase
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ needs.check-upstream.outputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin main:main feat/mem-reduct:feat/mem-reduct custom/my-release:custom/my-release
+
+          if ! git remote | grep -qx upstream; then
+            git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          fi
+          git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream-${UPSTREAM_TAG}"
+
+          report_conflict() {
+            local branch="$1"
+            local onto="$2"
+            local files
+            files="$(git diff --name-only --diff-filter=U || true)"
+            git rebase --abort || true
+            gh label create "rebase-conflict" --color "d93f0b" --description "Automatic rebase conflict against upstream" --force || true
+            local body
+            body=$(cat <<EOF
+          Automatic rebase of \`${branch}\` onto \`${onto}\` for upstream release \`${UPSTREAM_TAG}\` encountered conflicts and was aborted.
+
+          ### Conflicted files
+          \`\`\`text
+          ${files:-<unknown>}
+          \`\`\`
+
+          ### Local resolution commands
+          \`\`\`bash
+          git fetch upstream tag ${UPSTREAM_TAG}
+          git checkout main
+          git reset --hard ${UPSTREAM_TAG}
+          git checkout feat/mem-reduct
+          git rebase main
+          # resolve conflicts, then: git rebase --continue
+          git checkout custom/my-release
+          git rebase feat/mem-reduct
+          # resolve conflicts, then: git rebase --continue
+          git push --force-with-lease origin main feat/mem-reduct custom/my-release
+          \`\`\`
+          EOF
+            )
+            gh issue create \
+              --title "Rebase conflict syncing ${UPSTREAM_TAG} (${branch})" \
+              --label "rebase-conflict" \
+              --body "$body"
+            exit 1
+          }
+
+          git checkout main
+          git reset --hard "refs/tags/upstream-${UPSTREAM_TAG}"
+
+          git checkout feat/mem-reduct
+          if ! git rebase main; then
+            report_conflict "feat/mem-reduct" "main (${UPSTREAM_TAG})"
+          fi
+
+          git checkout custom/my-release
+          if ! git rebase feat/mem-reduct; then
+            report_conflict "custom/my-release" "feat/mem-reduct"
+          fi
+
+          git push --force-with-lease origin main feat/mem-reduct custom/my-release
+          release_sha="$(git rev-parse custom/my-release)"
+          echo "release_sha=$release_sha" >> "$GITHUB_OUTPUT"
+
+  build-and-release:
+    name: Build, dual-sign, and publish (x64)
+    needs: [check-upstream, sync-rebase]
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync-rebase.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pre-flight check public keys and secrets
+        env:
+          ARGUS_SIGNING_PRIVATE_KEY: ${{ secrets.ARGUS_SIGNING_PRIVATE_KEY }}
+          ARGUS_PQ_SIGNING_KEY: ${{ secrets.ARGUS_PQ_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if grep -q "REPLACE_WITH_YOUR_" resources/app.json; then
+            echo "::error::resources/app.json still contains placeholder public keys; replace them before publishing."
+            exit 1
+          fi
+          if [[ -z "${ARGUS_SIGNING_PRIVATE_KEY}" ]]; then
+            echo "::error::Secret ARGUS_SIGNING_PRIVATE_KEY is not set."
+            exit 1
+          fi
+          if [[ -z "${ARGUS_PQ_SIGNING_KEY}" ]]; then
+            echo "::error::Secret ARGUS_PQ_SIGNING_KEY is not set."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.30.1
+          cache: true
+
+      - name: Install NSIS
+        shell: pwsh
+        run: ./scripts/install-nsis.ps1
+
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable-x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: sync-release-x64
+          cache-on-failure: true
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Set version environment
+        run: |
+          echo "UPSTREAM_TAG=${{ needs.check-upstream.outputs.upstream_tag }}" >> "$GITHUB_ENV"
+          echo "VERSION=${{ needs.check-upstream.outputs.version }}" >> "$GITHUB_ENV"
+
+      - name: Build application and NSIS installer (x64)
+        shell: pwsh
+        run: node scripts/build.mjs --installer --arch x64
+
+      - name: Build update signer
+        run: cargo build --locked -p argus-update-signer
+
+      - name: Stage installer, portable executable, and release notes
+        run: |
+          set -euo pipefail
+          mkdir -p staged publication/assets notes
+          setup_src="target/release/bundle/nsis/Argus_${VERSION}_x64-setup.exe"
+          if [[ ! -f "$setup_src" ]]; then
+            setup_src="$(ls target/release/bundle/nsis/Argus_*_x64-setup.exe | head -n 1)"
+          fi
+          cp "$setup_src" "staged/Argus_${VERSION}_x64-setup.exe"
+          cp "target/release/argus.exe" "staged/Argus_${VERSION}_x64.exe"
+          node scripts/release.mjs release-notes "$VERSION" notes
+
+      - name: Dual-sign installer and release notes
+        env:
+          ARGUS_SIGNING_PRIVATE_KEY: ${{ secrets.ARGUS_SIGNING_PRIVATE_KEY }}
+          ARGUS_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ARGUS_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ARGUS_PQ_SIGNING_KEY: ${{ secrets.ARGUS_PQ_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          target/debug/argus-update-signer.exe "$VERSION" "staged/Argus_${VERSION}_x64-setup.exe"
+          target/debug/argus-update-signer.exe "$VERSION" notes/*.json
+
+      - name: Build release envelopes and update manifests
+        run: |
+          set -euo pipefail
+          node scripts/release.mjs notes-envelopes "$VERSION" notes publication/assets
+          cp "staged/Argus_${VERSION}_x64-setup.exe" \
+             "staged/Argus_${VERSION}_x64-setup.exe.sig" \
+             "staged/Argus_${VERSION}_x64-setup.exe.pqsig" \
+             "staged/Argus_${VERSION}_x64.exe" \
+             publication/assets/
+          (cd publication/assets && sha256sum -- * > SHA256SUMS.txt)
+          node scripts/release.mjs manifest "$VERSION" \
+            "staged/Argus_${VERSION}_x64-setup.exe" "staged/Argus_${VERSION}_x64-setup.exe.sig" \
+            --split-notes notes > publication/latest-v2.json
+          node scripts/release.mjs manifest "$VERSION" \
+            "staged/Argus_${VERSION}_x64-setup.exe" "staged/Argus_${VERSION}_x64-setup.exe.sig" \
+            notes/release-notes.json notes/release-notes.json.sig > publication/latest.json
+          cp publication/latest-v2.json publication/beta-v2.json
+          cp publication/latest.json publication/beta.json
+
+      - name: Verify dual signatures before publishing
+        run: |
+          set -euo pipefail
+          setup="staged/Argus_${VERSION}_x64-setup.exe"
+          node scripts/release.mjs check-signature "$VERSION" "$setup" "$setup.sig"
+          for file in notes/*.json; do
+            node scripts/release.mjs check-signature "$VERSION" "$file" "$file.sig"
+          done
+          target/release/argus.exe --argus-verify-update publication/latest-v2.json publication/assets
+          target/release/argus.exe --argus-verify-update publication/latest.json publication/assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.sync-rebase.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          if ! node scripts/release.mjs notes "$VERSION" > release-body.md 2>/dev/null; then
+            printf 'Automated private fork build of Argus %s (with mem-reduct).\n' "$UPSTREAM_TAG" > release-body.md
+          fi
+          if gh release view "$UPSTREAM_TAG" >/dev/null 2>&1; then
+            gh release upload "$UPSTREAM_TAG" \
+              publication/assets/* \
+              publication/latest-v2.json \
+              publication/beta-v2.json \
+              publication/latest.json \
+              publication/beta.json \
+              --clobber
+            gh release edit "$UPSTREAM_TAG" --notes-file release-body.md
+          else
+            gh release create "$UPSTREAM_TAG" \
+              publication/assets/* \
+              publication/latest-v2.json \
+              publication/beta-v2.json \
+              publication/latest.json \
+              publication/beta.json \
+              --target "$RELEASE_SHA" \
+              --title "Argus ${UPSTREAM_TAG} (mem-reduct)" \
+              --notes-file release-body.md
+          fi
