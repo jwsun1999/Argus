@@ -12,6 +12,7 @@ mod disk_reads;
 mod errors;
 mod explorer;
 mod frontend;
+pub use frontend::mem_reduct_bridge;
 mod graphics_startup;
 mod help;
 mod hotkey;

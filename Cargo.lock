@@ -116,6 +116,7 @@ dependencies = [
  "argus-core",
  "argus-fuzz",
  "argus-gpui",
+ "argus-mem-reduct",
  "argus-plugin",
  "argus-service",
  "argus-update-signature",

@@ -27,6 +27,7 @@ argus-service = { path = "../crates/argus-service" }
 argus-app = { path = "../crates/argus-app" }
 argus-plugin = { path = "../crates/argus-plugin" }
 argus-view-logic = { path = "../crates/argus-view-logic" }
+argus-mem-reduct = { path = "../crates/argus-mem-reduct" }
 gpui-kit = { package = "argus-gpui", path = "../crates/argus-gpui" }
 anyhow = "1"
 serde = { version = "1", features = ["derive", "rc"] }

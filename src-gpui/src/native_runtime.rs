@@ -150,6 +150,7 @@ pub enum HostEvent {
     Restored(RestoredInfo),
     HotkeyChanged,
     ShowUpdate,
+    MemReduct(crate::mem_reduct_bridge::HostSignal),
     /// The main window was closed while that exits Argus and takes these
     /// monitors with it (`Settings::closing_takes`): the interface asks
     /// first.
@@ -208,6 +209,7 @@ impl HostEvent {
             Self::Restored(_) => "argus-restored",
             Self::HotkeyChanged => "argus-hotkey-changed",
             Self::ShowUpdate => "argus-show-update",
+            Self::MemReduct(_) => "argus-mem-reduct",
             Self::CloseQuits(_) => "argus-close-quits",
             Self::TrayPanel(_) => "argus-tray-panel",
             Self::TrayCard { .. } => "argus-tray-card",
