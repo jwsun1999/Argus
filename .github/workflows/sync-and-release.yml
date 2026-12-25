@@ -97,7 +97,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git fetch origin main:main feat/mem-reduct:feat/mem-reduct custom/my-release:custom/my-release
+          git fetch origin main feat/mem-reduct custom/my-release
+          git branch -f main origin/main
+          git branch -f feat/mem-reduct origin/feat/mem-reduct
+          git checkout -B custom/my-release origin/custom/my-release
 
           if ! git remote | grep -qx upstream; then
             git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
@@ -142,16 +145,23 @@ jobs:
             exit 1
           }
 
-          git checkout main
-          git reset --hard "refs/tags/upstream-${UPSTREAM_TAG}"
+          old_main="$(git rev-parse main)"
+          old_feat="$(git rev-parse feat/mem-reduct)"
+
+          if git merge-base --is-ancestor "refs/tags/upstream-${UPSTREAM_TAG}" main; then
+            echo "main already contains ${UPSTREAM_TAG}; keeping current main base"
+          else
+            git checkout main
+            git reset --hard "refs/tags/upstream-${UPSTREAM_TAG}"
+          fi
 
           git checkout feat/mem-reduct
-          if ! git rebase main; then
+          if ! git rebase --onto main "$old_main"; then
             report_conflict "feat/mem-reduct" "main (${UPSTREAM_TAG})"
           fi
 
           git checkout custom/my-release
-          if ! git rebase feat/mem-reduct; then
+          if ! git rebase --onto feat/mem-reduct "$old_feat"; then
             report_conflict "custom/my-release" "feat/mem-reduct"
           fi
 
