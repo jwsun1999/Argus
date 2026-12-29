@@ -193,10 +193,14 @@ mod tests {
         let history = History::load(Some(&path));
         let now = now_ms();
         let original = sources(UpdateRoute::Auto, "https://example.org/");
+        assert_eq!(original[0], ReleaseSource::GitHub);
+        assert_eq!(
+            original[1],
+            ReleaseSource::Proxy("https://example.org/".into())
+        );
         let mut order = original.clone();
         history.prefer(&mut order, false, now);
-        assert_eq!(order[0], ReleaseSource::Official);
-        assert_eq!(&order[2..], &original[2..]);
+        assert_eq!(order, original);
         history.prefer(&mut order, true, now);
         assert_eq!(order, original);
         history.prefer(&mut order, false, now + RECENT_MS);
@@ -211,7 +215,7 @@ mod tests {
             history.prefer(&mut pick, false, now);
             history.prefer(&mut pick, true, now);
             assert_eq!(pick, old);
-            assert_eq!(policy(&pick).mirror_only, route == UpdateRoute::Official);
+            assert!(!policy(&pick).mirror_only);
             assert!(!policy(&pick).automatic);
         }
     }
